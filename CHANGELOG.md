@@ -7,7 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-11-29
+
 ### Added
+- **多语种文档** — README 现有 11 个语言版本:English、简体中文、繁體中文、
+  日本語、한국어、Español、Français、Deutsch、Italiano、Português (BR)、
+  Русский,顶部附语言切换导航;统一标语「让你的 Mac 不再犯困,所以它叫
+  cafe / Keeps your Mac from dozing off — that's why it's called cafe」。
 - **低电量保护** — 使用电池且电量不高于 `low_battery_percent`(默认 20,0 关闭)
   时自动关闭防休眠;此后仍可手动重新开启。
 - **通知** — 定时结束、低电量关闭、`caffeinate` 意外退出时发出系统通知。
@@ -39,11 +45,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - 登录启动 plist 的 XML 转义;指向已删除路径的登录项不再显示为已启用。
 - 配置改为原子写入,损坏的配置备份为 `config.json.bad`;崩溃日志使用可读时间。
 - `make-app.sh` 单架构构建缺少 `dist` 目录。
-
-- **多语种文档** — README 现有 11 个语言版本:English、简体中文、繁體中文、
-  日本語、한국어、Español、Français、Deutsch、Italiano、Português (BR)、
-  Русский,顶部附语言切换导航;统一标语「让你的 Mac 不再犯困,所以它叫
-  cafe / Keeps your Mac from dozing off — that's why it's called cafe」。
 
 ## [0.3.0] - 2026-09-13
 
@@ -136,7 +137,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `Supervisor` guarantees no leaked `caffeinate` process: every mode switch and app exit (including `Drop`) kills + reaps the child.
 - `.app` bundle packaging via `make-app.sh`, including a generated coffee-cup app icon (`resources/AppIcon.icns`).
 
-[Unreleased]: https://github.com/Anthemty/cafe/compare/v0.3.0...HEAD
+[Unreleased]: https://github.com/Anthemty/cafe/compare/v0.4.0...HEAD
+[0.4.0]: https://github.com/Anthemty/cafe/compare/v0.3.0...v0.4.0
 [0.3.0]: https://github.com/Anthemty/cafe/compare/v0.2.1...v0.3.0
 [0.2.1]: https://github.com/Anthemty/cafe/compare/v0.2.0...v0.2.1
 [0.2.0]: https://github.com/Anthemty/cafe/compare/v0.1.0...v0.2.0
