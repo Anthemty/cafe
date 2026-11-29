@@ -3,8 +3,8 @@
 [English](README.md) | [简体中文](README.zh-CN.md) | [繁體中文](README.zh-TW.md) | [日本語](README.ja.md) | [한국어](README.ko.md) | [Español](README.es.md) | [Français](README.fr.md) | [Deutsch](README.de.md) | [Italiano](README.it.md) | Português (BR) | [Русский](README.ru.md)
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
-[![Rust](https://img.shields.io/badge/rust-1.74%2B-orange.svg)](https://www.rust-lang.org)
-[![macOS](https://img.shields.io/badge/platform-macOS%2011%2B-blue.svg)](https://www.apple.com/macos)
+[![Rust](https://img.shields.io/badge/rust-1.85%2B-orange.svg)](https://www.rust-lang.org)
+[![macOS](https://img.shields.io/badge/platform-macOS%2012%2B-blue.svg)](https://www.apple.com/macos)
 [![Made with objc2](https://img.shields.io/badge/built%20with-objc2-9cf)](https://docs.rs/objc2)
 
 > Seu Mac não tira uma soneca — por isso o nome é **cafe**. ☕
@@ -19,7 +19,7 @@ mostra o estado de relance — nunca mais adivinhar se o `caffeinate` ainda est�
 rodando.
 
 Construído em Rust puro sobre o `caffeinate` do sistema, **sem web view** e
-**sem dependências** além do próprio macOS — só um binário de ~400 KB que vive
+**sem dependências** além do próprio macOS — só um binário de ~1 MB que vive
 na sua barra de menus.
 
 ---
@@ -29,9 +29,9 @@ na sua barra de menus.
 - **Três modos** (mutuamente exclusivos, no menu):
   | Modo | Flags do `caffeinate` | Cor do ícone | Efeito |
   |------|-----------------------|--------------|--------|
-  | **Desligado** | — | cinza | sem prevenção de sono |
-  | **Somente inatividade** | `-i` | amarelo quente | evita o sono por inatividade; a tela pode escurecer |
-  | **Inatividade + tela** | `-di` | laranja intenso | evita o sono **e** mantém a tela ligada |
+  | **Desligado** | — | contorno cinza | sem prevenção de sono |
+  | **Somente inatividade** | `-i` | âmbar suave | evita o sono por inatividade; a tela pode escurecer |
+  | **Inatividade + tela** | `-di` | coral suave | evita o sono **e** mantém a tela ligada |
 - **Sessões com timer** — mantenha acordado por 30 min / 1 h / 2 h, ou escolha
   **Personalizar…** (1–1440 minutos). O timer se aplica ao **modo atualmente
   selecionado** (ou ao último ativado). Enquanto roda, o tempo restante corre
@@ -39,36 +39,44 @@ na sua barra de menus.
   app se desarma sozinho no prazo.
 - **Luzes de agentes online** — o menu mostra quais agentes de código estão
   rodando, cada um com seu ponto de cor: 🟠 Claude · 🟢 Codex · 🔵 WorkBuddy ·
-  🟣 ZCode · 🟡 OpenCode. Online = aceso; offline = a linha fica oculta.
-  Detecção varrendo a tabela de processos (correspondência por basename, sem
-  diferenciar maiúsculas) — atualizado a cada abertura do menu, renovado em
-  segundo plano a cada 60 s.
+  🟣 ZCode · 🟡 OpenCode. Online = aceso; offline = a linha fica oculta. Os
+  processos são lidos direto do kernel (caminho do executável e argumentos), a
+  cada abertura do menu e a cada 60 s em segundo plano.
 - **Atalho global** — `Ctrl+Alt+C` alterna os três modos de qualquer app.
-- **Auto: vigiar agentes** *(opcional)* — ativa Inatividade + tela enquanto
-  qualquer um dos cinco agentes vigiados (Claude, Codex, WorkBuddy, ZCode,
-  OpenCode) estiver rodando, e desativa pouco depois de todos saírem.
+- **Auto: vigiar agentes** *(opcional)* — ativa Inatividade + tela enquanto um
+  agente vigiado trabalha e desativa cerca de um minuto depois que ele sai. Contam
+  as sessões de linha de comando. Os apps de desktop do Claude, Codex/ChatGPT e
+  OpenCode só acendem a linha: deixá-los abertos não mantém o Mac acordado. Para
+  WorkBuddy e ZCode, sem sessão separada, o app aberto conta.
 - **Abrir no login** — interruptor no menu (baseado em LaunchAgent).
+- **Proteção de bateria e avisos** — na bateria com 20 % ou menos, o cafe desliga
+  a prevenção de sono. Ele avisa disso, do fim de uma sessão com timer e se o
+  `caffeinate` parar inesperadamente.
+- **Arquivo de configuração** — `~/Library/Application Support/cafe/config.json`,
+  lido ao abrir: `low_battery_percent` (0 desativa), `hotkey` (ex.
+  `ctrl+alt+KeyC`, vazio desativa) e `watch_agents`. A primeira execução segue o
+  idioma do sistema. Fechar a tampa ainda coloca o Mac para dormir.
 - **Bilíngue chinês/inglês** — o item de menu “语言:中文 / Language: English”
   alterna a interface entre chinês e inglês com um clique (menu, tooltip,
   contagem regressiva); a escolha é salva. A UI do app atualmente suporta
   chinês/inglês.
-- **Ícone codificado por cor** — a xícara de café (SF Symbol
-  `cup.and.saucer.fill`) é tingida via configuração hierárquica de símbolos,
-  visível e confiável em todas as versões do macOS (incluindo macOS 26 / Tahoe).
+- **Estado de relance** — uma xícara vazada significa desligado e acompanha o
+  tema claro ou escuro da barra; uma xícara cheia âmbar ou coral significa
+  ativo.
 - **Nenhum processo órfão.** O filho `caffeinate` é rastreado e encerrado a
   cada troca de modo e ao sair/entrar em pânico (garantia de `Drop`). Os
   filhos também recebem `-w <cafe pid>`, então nem um `kill -9` no cafe deixa
   prevenção de sono órfã.
-- **UI honesta.** Abrir o menu reverifica o filho; se alguém matou o
-  `caffeinate` externamente, o ícone volta para Desligado em vez de mentir.
+- **UI honesta.** Se alguém matar o `caffeinate` por fora, o ícone volta para
+  Desligado em segundos em vez de mentir.
 - **Só barra de menus.** Roda como accessory — sem ícone no Dock, sem janela
   principal.
 - **Binário universal** — um `.app` para Apple Silicon e Intel Mac.
 
 ## Requisitos
 
-- macOS 11.0 (Big Sur) ou mais recente
-- Rust 1.74+ (apenas para compilar do código-fonte)
+- macOS 12.0 (Monterey) ou mais recente
+- Rust 1.85+ (apenas para compilar do código-fonte)
 
 ## Instalação
 
@@ -81,10 +89,9 @@ cd cafe
 open dist/cafe.app
 ```
 
-Na primeira execução, o macOS pode mostrar "cafe não pode ser aberto porque o
-desenvolvedor não pode ser verificado" (não assinado). Para contornar: clique
-direito no app → **Abrir** → **Abrir** no diálogo. Essa aprovação vale para
-sempre.
+O app que você compila é assinado ad-hoc e abre direto. O baixado em Releases não
+é notarizado e é bloqueado na primeira vez: abra **Ajustes do Sistema →
+Privacidade e Segurança** e clique em **Abrir Mesmo Assim**.
 
 ### Opção B — executar o binário direto
 
@@ -111,18 +118,25 @@ troca de modo ──► Supervisor::enter(mode) ──► mata o filho antigo �
              (flags do caffeinate vindas de Mode::caffeinate_args)
 ```
 
-O supervisor é Rust puro sem dependência do AppKit e é totalmente coberto por
-testes unitários que usam `sleep` no lugar do `caffeinate`. A camada gráfica é
-fina: um `NSStatusItem` + `NSMenu` cujas ações chamam de volta o supervisor.
+A máquina de estados, a detecção de agentes e o supervisor são Rust puro com testes
+unitários; a camada AppKit continua fina.
 
 ## Estrutura do projeto
 
 ```
 src/
-  main.rs         Configuração do NSApp, item de status + menu, callbacks de ação
-  supervisor.rs   Ciclo de vida do processo filho caffeinate (spawn / kill / reap)
-  state.rs        Enum Mode, persistência de config, detecção de agentes
-  icon.rs         Xícara SF Symbol + cores por modo + pontos de agentes
+  main.rs         ponto de entrada, atalho global
+  app.rs          estado ↔ supervisor ↔ UI
+  controller.rs   callbacks do AppKit
+  menu.rs         construção do menu
+  dialog.rs       diálogo do timer
+  session.rs      máquina de estados pura
+  supervisor.rs   ciclo de vida do caffeinate
+  agents.rs       detecção de agentes
+  state.rs        modos, textos, configuração
+  login.rs        abrir no login
+  system.rs       bateria, avisos, idioma
+  icon.rs         ícones de xícara e pontos
 make-app.sh       Compila o .app e gera o ícone do app
 resources/        Recursos de ícone gerados (AppIcon.icns)
 ```
@@ -145,7 +159,6 @@ para um notebook quente com a bateria morta. O cafe deixa o estado **visível**
 ## Roadmap
 
 Possíveis adições futuras (ainda não implementadas):
-- [ ] Atalho e lista de agentes vigiados configuráveis
 - [ ] Homebrew tap
 - [ ] Builds assinadas/notarizadas
 

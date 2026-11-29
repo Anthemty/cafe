@@ -14,31 +14,41 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      - name: Check the tag matches Cargo.toml
+        run: |
+          VERSION="$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -n 1)"
+          if [[ "$GITHUB_REF_NAME" != "v$VERSION" ]]; then
+            echo "tag $GITHUB_REF_NAME does not match version $VERSION" >&2
+            exit 1
+          fi
+
       - uses: dtolnay/rust-toolchain@stable
         with:
+          components: rustfmt, clippy
           targets: aarch64-apple-darwin, x86_64-apple-darwin
 
       - uses: Swatinem/rust-cache@v2
 
+      - name: Lint and test
+        run: |
+          cargo fmt --all --check
+          cargo clippy --all-targets -- -D warnings
+          cargo test --all
+
       - name: Build universal .app
-        env:
-          # CI has no display server for the Swift icon renderer's fallback
-          # path; sips/iconutil work headless, and NSImage renders offscreen.
-          CAFE_SKIP_UNIVERSAL: "0"
         run: |
           ./make-app.sh
           cd dist
           ditto -c -k --keepParent cafe.app cafe.app.zip
-
-      - name: Attach artifact summary
-        run: |
-          ls -lh dist/cafe.app.zip
-          shasum -a 256 dist/cafe.app.zip
+          shasum -a 256 cafe.app.zip > cafe.app.zip.sha256
+          cat cafe.app.zip.sha256
 
       - name: Create GitHub Release
         uses: softprops/action-gh-release@v2
         with:
-          files: dist/cafe.app.zip
+          files: |
+            dist/cafe.app.zip
+            dist/cafe.app.zip.sha256
           generate_release_notes: true
           draft: false
           prerelease: false

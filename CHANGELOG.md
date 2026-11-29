@@ -8,6 +8,38 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- **低电量保护** — 使用电池且电量不高于 `low_battery_percent`(默认 20,0 关闭)
+  时自动关闭防休眠;此后仍可手动重新开启。
+- **通知** — 定时结束、低电量关闭、`caffeinate` 意外退出时发出系统通知。
+- **可配置项** — `config.json` 新增 `low_battery_percent`、`hotkey`、
+  `watch_agents`,启动时读取。
+- 首次启动跟随系统语言;菜单显示最近一次错误(启动失败、登录项、热键)。
+
+### Changed
+- **图标配色** — 改为柔和琥珀 / 珊瑚色;关闭态改为空心杯并跟随菜单栏明暗,
+  开关状态在形状上也可区分。
+- **自动模式的触发条件** — 命令行会话才触发;Claude、Codex/ChatGPT、OpenCode
+  桌面应用只亮在线灯。WorkBuddy、ZCode 应用开着即触发。
+- agent 检测改为直接读取内核进程信息(可执行文件路径 + argv),不再解析 `ps`
+  文本。
+- 空闲时不再每秒唤醒;全局热键即时响应。
+- 最低系统要求改为 macOS 12(原声明的 11 实际无法运行);最低 Rust 版本 1.85。
+- 打包:版本号取自 `Cargo.toml`,对整个 bundle 签名,图标仅在需要时重新生成;
+  发布流程先跑检查与测试并附 SHA-256。
+- 代码按职责拆分,模式 / 定时 / 自动 / 电量集中到可单测的状态机。
+
+### Fixed
+- agent 误报:带空格的路径(如 `Codex Framework`)和命令行参数不再点亮指示灯。
+- 定时预设的勾选错位或缺失。
+- 倒计时中开启自动模式后,旧截止时间仍会关闭防休眠。
+- `caffeinate` 被外部结束后图标长时间不更新;自动模式下现在会重新开启。
+- 启动 `caffeinate` 失败时不再显示为已开启。
+- 切换语言后"自定义…"与弹窗按钮未翻译;弹窗现在会取得键盘焦点,支持粘贴,
+  无效输入会提示。
+- 登录启动 plist 的 XML 转义;指向已删除路径的登录项不再显示为已启用。
+- 配置改为原子写入,损坏的配置备份为 `config.json.bad`;崩溃日志使用可读时间。
+- `make-app.sh` 单架构构建缺少 `dist` 目录。
+
 - **多语种文档** — README 现有 11 个语言版本:English、简体中文、繁體中文、
   日本語、한국어、Español、Français、Deutsch、Italiano、Português (BR)、
   Русский,顶部附语言切换导航;统一标语「让你的 Mac 不再犯困,所以它叫

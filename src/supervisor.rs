@@ -1,124 +1,55 @@
 //! Caffeinate process supervisor.
 //!
 //! Owns at most one child process. The contract:
-//! - `enter(Mode::Off, _)` and `Drop` always kill the child, so we never leak a
-//!   dangling `caffeinate` even on panic.
+//! - `enter(Mode::Off, _)` and `Drop` always kill the child.
 //! - Switching modes kills the previous child and spawns a fresh one (caffeinate
 //!   flags can't be changed in-place).
-//! - The real supervisor passes `-w <our pid>` so caffeinate watches its parent:
-//!   even if cafe is SIGKILLed (no Rust `Drop` runs), caffeinate exits by
-//!   itself. Test stubs disable this (their stub binary doesn't know `-w`).
-//! - A missing binary is reported as an error rather than silently ignored.
+//! - `-w <our pid>` makes caffeinate watch its parent: even if cafe is
+//!   SIGKILLed (no `Drop` runs), caffeinate exits by itself. `-t` is still
+//!   honoured alongside it.
 
 use std::io;
 use std::process::{Child, Command, Stdio};
 
 use crate::state::Mode;
 
-/// Errors that can occur when arming the supervisor.
-#[derive(Debug)]
-pub enum SuperviseError {
-    /// `caffeinate` (or the configured binary) could not be found/spawned.
-    Spawn(io::Error),
-}
-
-impl std::fmt::Display for SuperviseError {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            SuperviseError::Spawn(e) => write!(f, "failed to spawn caffeinate: {e}"),
-        }
-    }
-}
-
-impl std::error::Error for SuperviseError {}
-
-/// Result of a transition: did we end up armed (child running) or disarmed?
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Transition {
-    /// A caffeinate child is now running.
-    Armed,
-    /// No child is running.
-    Disarmed,
-}
-
 /// Manages a single `caffeinate` child process.
 pub struct Supervisor {
     child: Option<Child>,
-    /// Binary path. Configurable so tests can stub it with `sleep`.
+    /// Binary path. Configurable so tests can substitute a stub.
     binary: String,
-    /// Pass `-w <our pid>` so the child self-terminates if cafe dies. Only the
-    /// real supervisor sets this; test stubs use binaries without `-w`.
-    watch_parent: bool,
 }
 
 impl Supervisor {
-    /// Create a supervisor backed by the system `caffeinate`, with parent-watch
-    /// enabled (no orphaned caffeinate even on SIGKILL of cafe).
+    /// Create a supervisor backed by the system `caffeinate`.
     pub fn new() -> Self {
-        Self {
-            child: None,
-            binary: "/usr/bin/caffeinate".to_string(),
-            watch_parent: true,
-        }
+        Self::with_binary("/usr/bin/caffeinate".to_string())
     }
 
-    /// Create a supervisor with an explicit binary path (for tests). Parent
-    /// watching is disabled because stub binaries don't implement `-w`.
-    #[cfg_attr(not(test), allow(dead_code))]
-    pub fn with_binary(binary: String) -> Self {
+    fn with_binary(binary: String) -> Self {
         Self {
             child: None,
             binary,
-            watch_parent: false,
         }
     }
 
-    /// Is a child process currently held?
-    #[cfg_attr(not(test), allow(dead_code))]
-    pub fn is_armed(&self) -> bool {
-        self.child.is_some()
-    }
-
-    /// Transition to `mode`, optionally limited to `timeout_secs` (passes
-    /// `caffeinate -t`; the child self-exits at the deadline).
-    ///
-    /// - `Off` stops any running child.
-    /// - Any armed mode stops the previous child (if any) and spawns a new one.
-    ///
-    /// If spawn fails the supervisor is left disarmed and the error is
-    /// returned; the app stays in a safe (non-leaking) state.
-    pub fn enter(
-        &mut self,
-        mode: Mode,
-        timeout_secs: Option<u64>,
-    ) -> Result<Transition, SuperviseError> {
-        // Always stop the current child first so a failed spawn cannot leave
-        // two processes or a stale one running with the wrong flags.
+    /// Transition to `mode`, optionally limited to `timeout_secs`. On spawn
+    /// failure the supervisor is left disarmed.
+    pub fn enter(&mut self, mode: Mode, timeout_secs: Option<u64>) -> io::Result<()> {
+        // Stop first so a failed spawn can't leave a stale child running.
         self.stop();
 
-        let Some(base_args) = mode.caffeinate_args() else {
-            return Ok(Transition::Disarmed);
+        let Some(args) = caffeinate_command(mode, timeout_secs, std::process::id()) else {
+            return Ok(());
         };
-
-        let mut args: Vec<String> = base_args.iter().map(|s| s.to_string()).collect();
-        if let Some(secs) = timeout_secs {
-            args.push("-t".into());
-            args.push(secs.to_string());
-        }
-        if self.watch_parent {
-            args.push("-w".into());
-            args.push(std::process::id().to_string());
-        }
-
         let child = Command::new(&self.binary)
             .args(&args)
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null())
-            .spawn()
-            .map_err(SuperviseError::Spawn)?;
+            .spawn()?;
         self.child = Some(child);
-        Ok(Transition::Armed)
+        Ok(())
     }
 
     /// Kill and reap the current child, if any. Idempotent.
@@ -126,43 +57,39 @@ impl Supervisor {
         let Some(mut child) = self.child.take() else {
             return;
         };
-        // Best effort: try to terminate gracefully, then force kill.
         let _ = child.kill();
         let _ = child.wait();
     }
 
-    /// Reap a child that has exited on its own (e.g. a `-t` timeout elapsed, or
-    /// someone killed caffeinate from outside). Returns `true` when the
-    /// supervisor is now disarmed.
-    pub fn reap_if_exited(&mut self) -> bool {
-        match self.child.as_mut() {
-            None => true,
-            Some(child) => match child.try_wait() {
-                // It exited; drop our handle.
-                Ok(Some(_)) => {
-                    self.child = None;
-                    true
-                }
-                Ok(None) => false,
-                // Could not query; treat as gone to stay safe.
-                Err(_) => {
-                    self.child = None;
-                    true
-                }
-            },
+    /// True exactly once when a held child has exited on its own.
+    pub fn take_exited(&mut self) -> bool {
+        let exited = match self.child.as_mut() {
+            None => false,
+            // An unqueryable child is treated as gone to stay safe.
+            Some(child) => !matches!(child.try_wait(), Ok(None)),
+        };
+        if exited {
+            self.child = None;
         }
+        exited
     }
 }
 
-impl Default for Supervisor {
-    fn default() -> Self {
-        Self::new()
+fn caffeinate_command(mode: Mode, timeout_secs: Option<u64>, parent: u32) -> Option<Vec<String>> {
+    let mut args: Vec<String> = mode
+        .caffeinate_args()?
+        .iter()
+        .map(|s| s.to_string())
+        .collect();
+    if let Some(secs) = timeout_secs {
+        args.extend(["-t".to_string(), secs.to_string()]);
     }
+    args.extend(["-w".to_string(), parent.to_string()]);
+    Some(args)
 }
 
 impl Drop for Supervisor {
     fn drop(&mut self) {
-        // Guarantee no leaked caffeinate process on any exit path.
         self.stop();
     }
 }
@@ -170,101 +97,80 @@ impl Drop for Supervisor {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::time::{Duration, Instant};
 
-    fn sleeper() -> String {
-        if cfg!(windows) {
-            "ping".to_string()
-        } else {
-            "sleep".to_string()
-        }
+    /// `yes` runs forever whatever operands it gets, so the stub goes through
+    /// the real `enter()`.
+    fn long_running() -> Supervisor {
+        Supervisor::with_binary("/usr/bin/yes".into())
     }
 
-    fn sleeper_args() -> Vec<String> {
-        if cfg!(windows) {
-            vec!["-n".into(), "9999".into(), "127.0.0.1".into()]
-        } else {
-            vec!["9999".into()]
-        }
-    }
-
-    fn spawn_stub(sup: &mut Supervisor) -> Result<Transition, SuperviseError> {
-        let child = Command::new(sup.binary.clone())
-            .args(sleeper_args())
-            .stdin(Stdio::null())
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .spawn()
-            .map_err(SuperviseError::Spawn)?;
-        sup.child = Some(child);
-        Ok(Transition::Armed)
+    fn alive(pid: u32) -> bool {
+        // SAFETY: signal 0 only probes for existence.
+        unsafe { libc::kill(pid as libc::pid_t, 0) == 0 }
     }
 
     #[test]
-    fn starts_disarmed() {
-        assert!(!Supervisor::new().is_armed());
+    fn command_line_is_assembled() {
+        assert_eq!(caffeinate_command(Mode::Off, Some(5), 7), None);
+        assert_eq!(
+            caffeinate_command(Mode::IdleOnly, None, 7).unwrap(),
+            ["-i", "-w", "7"]
+        );
+        assert_eq!(
+            caffeinate_command(Mode::IdleAndDisplay, Some(60), 7).unwrap(),
+            ["-di", "-t", "60", "-w", "7"]
+        );
     }
 
     #[test]
-    fn enter_off_disarms() {
-        let mut s = Supervisor::new();
-        assert_eq!(s.enter(Mode::Off, None).unwrap(), Transition::Disarmed);
-        assert!(!s.is_armed());
-    }
-
-    #[test]
-    fn stub_spawns_then_stops() {
-        let mut s = Supervisor::with_binary(sleeper());
-        assert_eq!(spawn_stub(&mut s).unwrap(), Transition::Armed);
-        assert!(s.is_armed());
-        s.stop();
-        assert!(!s.is_armed());
+    fn enter_replaces_and_stops_the_child() {
+        let mut s = long_running();
+        s.enter(Mode::IdleOnly, None).unwrap();
+        let first = s.child.as_ref().unwrap().id();
+        s.enter(Mode::IdleAndDisplay, Some(60)).unwrap();
+        let second = s.child.as_ref().unwrap().id();
+        assert_ne!(first, second);
+        assert!(!alive(first));
+        s.enter(Mode::Off, None).unwrap();
+        assert!(!alive(second));
     }
 
     #[test]
     fn drop_kills_child() {
-        let mut s = Supervisor::with_binary(sleeper());
-        spawn_stub(&mut s).unwrap();
+        let mut s = long_running();
+        s.enter(Mode::IdleOnly, None).unwrap();
+        let pid = s.child.as_ref().unwrap().id();
         drop(s);
+        assert!(!alive(pid));
     }
 
     #[test]
-    fn enter_off_after_armed_reaps() {
-        let mut s = Supervisor::with_binary(sleeper());
-        spawn_stub(&mut s).unwrap();
-        assert_eq!(s.enter(Mode::Off, None).unwrap(), Transition::Disarmed);
-        assert!(!s.is_armed());
-    }
-
-    #[test]
-    fn reap_reports_disarm_when_child_exits() {
-        // A stub that exits immediately exercises the "child already gone" path.
-        let mut s = Supervisor::with_binary("true".into());
-        let _ = s.enter(Mode::IdleOnly, None);
-        if let Some(mut child) = s.child.take() {
-            let _ = child.wait();
+    fn exit_is_reported_once() {
+        let mut s = Supervisor::with_binary("/usr/bin/true".into());
+        s.enter(Mode::IdleOnly, None).unwrap();
+        let start = Instant::now();
+        while !s.take_exited() {
+            assert!(start.elapsed() < Duration::from_secs(5));
+            std::thread::sleep(Duration::from_millis(10));
         }
-        assert!(!s.is_armed());
-
-        // A live child must NOT be reported as exited.
-        let mut s2 = Supervisor::with_binary(sleeper());
-        let _ = s2.enter(Mode::IdleOnly, None);
-        assert!(!s2.reap_if_exited());
-        s2.stop();
+        assert!(!s.take_exited());
     }
 
     #[test]
     fn spawn_failure_reports_error_and_stays_disarmed() {
         let mut s = Supervisor::with_binary("/nonexistent/binary/xyz".into());
-        let err = s.enter(Mode::IdleOnly, None).unwrap_err();
-        assert!(matches!(err, SuperviseError::Spawn(_)));
-        assert!(!s.is_armed());
+        assert!(s.enter(Mode::IdleOnly, None).is_err());
+        assert!(s.child.is_none());
+        assert!(!s.take_exited());
     }
 
     #[test]
-    fn stop_is_idempotent() {
+    fn real_caffeinate_stays_up_until_stopped() {
         let mut s = Supervisor::new();
+        s.enter(Mode::IdleOnly, Some(30)).unwrap();
+        std::thread::sleep(Duration::from_millis(200));
+        assert!(!s.take_exited());
         s.stop();
-        s.stop();
-        assert!(!s.is_armed());
     }
 }

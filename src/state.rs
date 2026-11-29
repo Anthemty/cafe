@@ -1,23 +1,42 @@
-//! Application state: the keep-awake mode and its on-disk persistence.
-//!
-//! The mode is the single source of truth for what `caffeinate` flags are in
-//! effect. It is deliberately small and `Copy` so it can be passed around the
-//! AppKit callbacks without lifetime concerns.
+//! Modes, localized strings and on-disk persistence.
 
 use std::fs;
 use std::io;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
-/// UI language. Defaults to English; a manual selection in the menu overrides
-/// and persists.
+use crate::agents::AGENTS;
+
+/// UI language. First launch follows the system; a menu toggle persists.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Lang {
     #[default]
     En,
     Zh,
+}
+
+/// Fixed UI strings.
+#[derive(Debug, Clone, Copy)]
+pub enum Text {
+    LaunchAtLogin,
+    AutoWatch,
+    Custom,
+    Quit,
+    AppOnly,
+    CustomTitle,
+    CustomInfo,
+    CustomInvalid,
+    CustomPlaceholder,
+    Start,
+    Cancel,
+    NoticeTimerEnded,
+    NoticeLowBattery,
+    NoticeChildDied,
+    SpawnFailed,
+    LoginFailed,
+    HotkeyFailed,
 }
 
 impl Lang {
@@ -29,21 +48,71 @@ impl Lang {
         }
     }
 
-    /// Label shown on the Language menu item (always shows the OTHER language's
-    /// name, i.e. what you'd switch to).
+    /// Map a system language tag such as `zh-Hans-CN`.
+    pub fn from_locale(tag: &str) -> Lang {
+        if tag.to_ascii_lowercase().starts_with("zh") {
+            Lang::Zh
+        } else {
+            Lang::En
+        }
+    }
+
+    /// Label shown on the Language menu item (always names the OTHER language).
     pub fn toggle_label(self) -> &'static str {
         match self {
             Lang::En => "语言:中文",
             Lang::Zh => "Language: English",
         }
     }
+
+    pub fn text(self, key: Text) -> &'static str {
+        let (en, zh) = match key {
+            Text::LaunchAtLogin => ("Launch at Login", "登录时启动"),
+            Text::AutoWatch => ("Auto: Watch Agents", "自动:监测 Agent"),
+            Text::Custom => ("Custom…", "自定义…"),
+            Text::Quit => ("Quit cafe", "退出 cafe"),
+            Text::AppOnly => ("(app only)", "(仅应用)"),
+            Text::CustomTitle => ("Custom timed session", "自定义定时"),
+            Text::CustomInfo => (
+                "Keep awake for how many minutes? (1–1440)",
+                "保持唤醒多少分钟?(1–1440)",
+            ),
+            Text::CustomInvalid => (
+                "Please enter a whole number from 1 to 1440.",
+                "请输入 1 到 1440 之间的整数。",
+            ),
+            Text::CustomPlaceholder => ("e.g. 45", "例如 45"),
+            Text::Start => ("Start", "开始"),
+            Text::Cancel => ("Cancel", "取消"),
+            Text::NoticeTimerEnded => (
+                "Timed session ended. Your Mac can sleep again.",
+                "定时结束,Mac 已恢复正常休眠。",
+            ),
+            Text::NoticeLowBattery => (
+                "Low battery: sleep prevention turned off.",
+                "电量过低,已关闭防休眠。",
+            ),
+            Text::NoticeChildDied => (
+                "caffeinate stopped unexpectedly: sleep prevention is off.",
+                "caffeinate 意外退出,防休眠已关闭。",
+            ),
+            Text::SpawnFailed => ("Could not start caffeinate", "无法启动 caffeinate"),
+            Text::LoginFailed => ("Could not change login item", "无法修改登录启动项"),
+            Text::HotkeyFailed => ("Global hotkey unavailable", "全局热键不可用"),
+        };
+        match self {
+            Lang::En => en,
+            Lang::Zh => zh,
+        }
+    }
 }
 
 /// Which level of sleep prevention is active.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Mode {
     /// No sleep prevention. `caffeinate` is not running.
+    #[default]
     Off,
     /// Prevent idle system sleep only. Display may dim. `caffeinate -i`.
     IdleOnly,
@@ -98,41 +167,46 @@ impl Mode {
     }
 }
 
-impl Default for Mode {
-    /// Safe default: do nothing until the user opts in.
+/// On-disk config, `~/Library/Application Support/cafe/config.json`. Missing
+/// keys take their defaults so older files stay valid. The last three keys are
+/// edited by hand and read at launch.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Config {
+    /// Last manually armed mode; the default for timers started from Off.
+    /// The app itself always launches in Off.
+    pub last_mode: Mode,
+    /// Whether the "Auto: watch agents" toggle is on.
+    pub auto_watch: bool,
+    /// UI language.
+    pub lang: Lang,
+    /// Disarm when on battery at or below this percentage. 0 disables.
+    pub low_battery_percent: u8,
+    /// Global hotkey, e.g. `ctrl+alt+KeyC`. Empty disables.
+    pub hotkey: String,
+    /// Agent ids that arm auto mode.
+    pub watch_agents: Vec<String>,
+}
+
+impl Default for Config {
     fn default() -> Self {
-        Mode::Off
+        Self {
+            last_mode: Mode::Off,
+            auto_watch: false,
+            lang: Lang::En,
+            low_battery_percent: 20,
+            hotkey: "ctrl+alt+KeyC".to_string(),
+            watch_agents: AGENTS.iter().map(|a| a.id.to_string()).collect(),
+        }
     }
 }
 
-/// On-disk config, persisted to `~/Library/Application Support/cafe/config.json`.
-///
-/// Fields added after 0.1.0 use `#[serde(default)]` so older config files
-/// (missing the new keys) still deserialize instead of being wiped by the
-/// corrupt-file fallback.
-#[derive(Debug, Default, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Config {
-    /// The last manually-selected mode. Restored on launch so a "set and
-    /// forget it" workflow survives restarts (the icon always shows the state).
-    #[serde(default)]
-    pub last_mode: Mode,
-    /// Whether the "Auto: watch agents" toggle is on.
-    #[serde(default)]
-    pub auto_watch: bool,
-    /// UI language (menu/tooltip strings).
-    #[serde(default)]
-    pub lang: Lang,
-}
-
-/// Timer preset durations in minutes. Labels are per-language (see
-/// `timer_label`).
+/// Timer preset durations in minutes.
 pub const TIMER_PRESETS: &[u64] = &[30, 60, 120];
 
 /// Menu label for a timer preset in the given language.
 pub fn timer_label(minutes: u64, lang: Lang) -> String {
     match (minutes, lang) {
-        (30, Lang::En) => "30 Minutes".into(),
-        (30, Lang::Zh) => "30 分钟".into(),
         (60, Lang::En) => "1 Hour".into(),
         (60, Lang::Zh) => "1 小时".into(),
         (120, Lang::En) => "2 Hours".into(),
@@ -151,7 +225,7 @@ pub fn countdown_text(minutes_left: u64, lang: Lang) -> String {
 }
 
 /// Compact clock for the menu bar / menu header: `m:ss` under an hour,
-/// `h:mm:ss` above. Always counts real seconds so it visibly ticks.
+/// `h:mm:ss` above.
 pub fn format_clock(total_secs: u64) -> String {
     let h = total_secs / 3600;
     let m = (total_secs % 3600) / 60;
@@ -166,195 +240,123 @@ pub fn format_clock(total_secs: u64) -> String {
 /// Upper bound for custom timed sessions (24 h).
 pub const TIMER_MAX_MINUTES: u64 = 1440;
 
-/// Parse the custom-timer input: trimmed positive integer, capped at
-/// `TIMER_MAX_MINUTES`. Returns `None` on anything else (caller ignores the
-/// request silently).
+/// Parse the custom-timer input: trimmed integer in `1..=TIMER_MAX_MINUTES`.
 pub fn parse_custom_minutes(input: &str) -> Option<u64> {
-    let t = input.trim();
-    let n: u64 = t.parse().ok()?;
+    let n: u64 = input.trim().parse().ok()?;
     (1..=TIMER_MAX_MINUTES).contains(&n).then_some(n)
 }
 
-/// Which mode a timed session should arm/keep:
-/// - currently armed → keep the current mode;
-/// - currently off → the last manually armed mode;
-/// - never armed → `IdleOnly` (gentlest sensible default).
-pub fn timer_target(current: Mode, last_armed: Mode) -> Mode {
-    match current {
-        Mode::Off => match last_armed {
-            Mode::Off => Mode::IdleOnly,
-            other => other,
-        },
-        other => other,
-    }
-}
-
-/// Where the config file lives: `~/Library/Application Support/cafe/config.json`.
-fn config_path() -> Option<PathBuf> {
-    dirs_support_dir().map(|d| d.join("cafe").join("config.json"))
-}
-
-#[cfg(target_os = "macos")]
-fn dirs_support_dir() -> Option<PathBuf> {
-    std::env::var_os("HOME").map(|h| PathBuf::from(h).join("Library").join("Application Support"))
-}
-
-#[cfg(not(target_os = "macos"))]
-fn dirs_support_dir() -> Option<PathBuf> {
-    None
-}
-
-/// Load config. Missing/corrupt file is non-fatal — falls back to default.
-pub fn load_config() -> Config {
-    let Some(path) = config_path() else {
-        return Config::default();
-    };
-    match fs::read_to_string(&path) {
-        Ok(s) => serde_json::from_str(&s).unwrap_or_default(),
-        Err(_) => Config::default(),
-    }
-}
-
-/// Persist config. Failure is non-fatal (read-only home, sandbox, etc.).
-pub fn save_config(cfg: &Config) -> io::Result<()> {
-    let Some(path) = config_path() else {
-        return Ok(());
-    };
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent)?;
-    }
-    let s = serde_json::to_string_pretty(cfg).map_err(io::Error::other)?;
-    fs::write(path, s)
-}
-
-/// Append a line to `~/Library/Application Support/cafe/panic.log`. Used by the
-/// panic hook: a menu bar app has no visible stderr, so panics must land
-/// somewhere the user (or a bug report) can find them. Failures are ignored.
-pub fn append_panic_log(message: &str) {
-    let Some(path) = config_path().map(|p| p.with_file_name("panic.log")) else {
-        return;
-    };
-    if let Some(parent) = path.parent() {
-        let _ = fs::create_dir_all(parent);
-    }
-    let stamped = format!("[{}] {}\n", chrono_now(), message);
-    use std::io::Write;
-    if let Ok(mut f) = fs::OpenOptions::new().create(true).append(true).open(path) {
-        let _ = f.write_all(stamped.as_bytes());
-    }
-}
-
-/// Local-time-ish timestamp without external crates: seconds since epoch as a
-/// stable identifier (good enough to order panic entries).
-fn chrono_now() -> u64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_secs())
-        .unwrap_or(0)
-}
-
-/// The LaunchAgent plist path used for "Launch at Login"
-/// (`~/Library/LaunchAgents/dev.cafe.app.plist`).
-pub fn launch_agent_path() -> Option<PathBuf> {
+/// `~/Library/Application Support/cafe`.
+fn support_dir() -> Option<PathBuf> {
     std::env::var_os("HOME").map(|h| {
         PathBuf::from(h)
             .join("Library")
-            .join("LaunchAgents")
-            .join("dev.cafe.app.plist")
+            .join("Application Support")
+            .join("cafe")
     })
 }
 
-/// Is the launch-at-login item installed (plist present)?
-pub fn login_item_enabled() -> bool {
-    launch_agent_path().is_some_and(|p| p.exists())
+fn config_path() -> Option<PathBuf> {
+    support_dir().map(|d| d.join("config.json"))
 }
 
-/// Install or remove the launch-at-login item. Returns an error message on
-/// write failure so the UI can surface it.
-pub fn set_login_item(enabled: bool) -> Result<(), String> {
-    let Some(path) = launch_agent_path() else {
-        return Err("cannot determine home directory".into());
+/// Load the config. A missing file yields defaults in `system_lang`; a corrupt
+/// one is moved aside to `config.json.bad` before falling back.
+pub fn load_config(system_lang: Lang) -> Config {
+    match config_path() {
+        Some(path) => load_from(&path, system_lang),
+        None => Config {
+            lang: system_lang,
+            ..Config::default()
+        },
+    }
+}
+
+fn load_from(path: &Path, system_lang: Lang) -> Config {
+    let fallback = || Config {
+        lang: system_lang,
+        ..Config::default()
     };
-    if !enabled {
-        if path.exists() {
-            fs::remove_file(&path).map_err(|e| format!("remove plist: {e}"))?;
-        }
+    match fs::read_to_string(path) {
+        Ok(s) => serde_json::from_str(&s).unwrap_or_else(|e| {
+            eprintln!("cafe: unreadable config: {e}");
+            let _ = fs::rename(path, path.with_extension("json.bad"));
+            fallback()
+        }),
+        Err(_) => fallback(),
+    }
+}
+
+/// Persist the menu-controlled settings, keeping whatever else is on disk so
+/// hand edits made while cafe runs are not overwritten.
+pub fn save_preferences(last_mode: Mode, auto_watch: bool, lang: Lang) -> io::Result<()> {
+    let Some(path) = config_path() else {
         return Ok(());
-    }
-    let exe = std::env::current_exe().map_err(|e| format!("current_exe: {e}"))?;
-    let exe = exe.to_string_lossy().replace('\'', "'\\''");
-    let plist = format!(
-        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n\
-<!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n\
-<plist version=\"1.0\">\n\
-<dict>\n\
-    <key>Label</key>\n\
-    <string>dev.cafe.app</string>\n\
-    <key>ProgramArguments</key>\n\
-    <array>\n\
-        <string>{exe}</string>\n\
-    </array>\n\
-    <key>RunAtLoad</key>\n\
-    <true/>\n\
-    <key>ProcessType</key>\n\
-    <string>Background</string>\n\
-</dict>\n\
-</plist>\n"
-    );
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent).map_err(|e| format!("create LaunchAgents dir: {e}"))?;
-    }
-    fs::write(&path, plist).map_err(|e| format!("write plist: {e}"))
-}
-
-/// Agents shown in the menu (lit = process running) and watched by auto mode:
-/// `(process basename, menu label)`. Matching is case-insensitive so both
-/// `claude` (CLI) and `Claude` (desktop app executable) light the same entry.
-pub const AGENTS: &[(&str, &str)] = &[
-    ("claude", "Claude"),
-    ("codex", "Codex"),
-    ("workbuddy", "WorkBuddy"),
-    ("zcode", "ZCode"),
-    ("opencode", "OpenCode"),
-];
-
-/// True when `line` (one `ps -axo command=` row) is running agent `name`:
-/// some whitespace-separated token's basename equals `name`, case-insensitively.
-/// Anchoring on basename avoids false hits like `claude-sonnet-5` args or
-/// `claude-notes.md` file arguments, while still matching
-/// `/Applications/Claude.app/Contents/MacOS/Claude`.
-pub fn cmdline_matches(line: &str, name: &str) -> bool {
-    line.split_whitespace().any(|tok| {
-        tok.rsplit('/')
-            .next()
-            .unwrap_or(tok)
-            .eq_ignore_ascii_case(name)
-    })
-}
-
-/// One-shot scan of the process table. Returns online state per entry of
-/// `AGENTS` (same order).
-pub fn detect_agents() -> Vec<bool> {
-    // NOTE: do NOT set `.stdout(Stdio::null())` here — `output()` captures
-    // whatever stdout points at, and null yields an empty buffer.
-    let text = match std::process::Command::new("/bin/ps")
-        .args(["-axo", "command="])
-        .stdin(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .output()
-    {
-        Ok(o) => String::from_utf8_lossy(&o.stdout).to_string(),
-        Err(_) => return vec![false; AGENTS.len()],
     };
-    AGENTS
-        .iter()
-        .map(|(name, _)| text.lines().any(|l| cmdline_matches(l, name)))
-        .collect()
+    let mut config = load_from(&path, lang);
+    config.last_mode = last_mode;
+    config.auto_watch = auto_watch;
+    config.lang = lang;
+    save_to(&path, &config)
+}
+
+fn save_to(path: &Path, config: &Config) -> io::Result<()> {
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    let s = serde_json::to_string_pretty(config).map_err(io::Error::other)?;
+    // Write-then-rename so a crash never leaves a half-written config.
+    let tmp = path.with_extension("json.tmp");
+    fs::write(&tmp, s)?;
+    fs::rename(tmp, path)
+}
+
+/// Append to `panic.log`: a menu bar app has no visible stderr.
+pub fn append_panic_log(message: &str) {
+    let Some(dir) = support_dir() else {
+        return;
+    };
+    let _ = fs::create_dir_all(&dir);
+    use std::io::Write;
+    if let Ok(mut f) = fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(dir.join("panic.log"))
+    {
+        let _ = writeln!(f, "[{}] {message}", local_timestamp());
+    }
+}
+
+/// `YYYY-MM-DD HH:MM:SS` in local time.
+fn local_timestamp() -> String {
+    let mut buf = [0u8; 32];
+    // SAFETY: `time` accepts null; `tm` is fully written by `localtime_r`
+    // before use; `strftime` is bounded by `buf.len()`.
+    let len = unsafe {
+        let now = libc::time(std::ptr::null_mut());
+        let mut tm: libc::tm = std::mem::zeroed();
+        if libc::localtime_r(&now, &mut tm).is_null() {
+            return now.to_string();
+        }
+        libc::strftime(
+            buf.as_mut_ptr().cast(),
+            buf.len(),
+            c"%Y-%m-%d %H:%M:%S".as_ptr(),
+            &tm,
+        )
+    };
+    String::from_utf8_lossy(&buf[..len]).into_owned()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn temp_config(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("cafe-test-{}-{name}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        dir.join("config.json")
+    }
 
     #[test]
     fn mode_labels_and_args_are_consistent() {
@@ -370,11 +372,12 @@ mod tests {
     }
 
     #[test]
-    fn lang_cycles_and_labels() {
+    fn languages() {
         assert_eq!(Lang::En.next(), Lang::Zh);
         assert_eq!(Lang::Zh.next(), Lang::En);
-        assert_eq!(Lang::En.toggle_label(), "语言:中文");
-        assert_eq!(Lang::Zh.toggle_label(), "Language: English");
+        assert_eq!(Lang::from_locale("zh-Hans-CN"), Lang::Zh);
+        assert_eq!(Lang::from_locale("ja-JP"), Lang::En);
+        assert_eq!(Lang::Zh.text(Text::Cancel), "取消");
     }
 
     #[test]
@@ -385,66 +388,49 @@ mod tests {
     }
 
     #[test]
-    fn config_serde_roundtrip() {
+    fn config_roundtrips_through_disk() {
+        let path = temp_config("roundtrip");
         let cfg = Config {
             last_mode: Mode::IdleAndDisplay,
             auto_watch: true,
             lang: Lang::Zh,
+            low_battery_percent: 0,
+            hotkey: String::new(),
+            watch_agents: vec!["claude".into()],
         };
-        let s = serde_json::to_string(&cfg).unwrap();
-        let back: Config = serde_json::from_str(&s).unwrap();
-        assert_eq!(cfg, back);
+        save_to(&path, &cfg).unwrap();
+        assert_eq!(load_from(&path, Lang::En), cfg);
+        assert!(!path.with_extension("json.tmp").exists());
     }
 
     #[test]
-    fn config_snake_case_field_names() {
-        let cfg = Config {
-            last_mode: Mode::IdleOnly,
-            auto_watch: false,
-            lang: Lang::En,
-        };
-        let s = serde_json::to_string(&cfg).unwrap();
-        assert!(s.contains("\"last_mode\""));
-        assert!(s.contains("\"auto_watch\""));
-        assert!(s.contains("\"lang\""));
-        assert!(s.contains("\"idle_only\""));
-    }
-
-    #[test]
-    fn missing_lang_field_defaults_to_english() {
-        // Old configs (v0.2.0) have no "lang" — serde default keeps them valid.
+    fn old_config_keeps_values_and_gains_defaults() {
         let cfg: Config =
-            serde_json::from_str("{\"last_mode\":\"off\",\"auto_watch\":false}").unwrap();
-        assert_eq!(cfg.lang, Lang::En);
+            serde_json::from_str("{\"last_mode\":\"idle_only\",\"auto_watch\":true}").unwrap();
+        assert_eq!(cfg.last_mode, Mode::IdleOnly);
+        assert!(cfg.auto_watch);
+        assert_eq!(cfg.low_battery_percent, 20);
+        assert_eq!(cfg.watch_agents.len(), AGENTS.len());
     }
 
     #[test]
-    fn corrupt_config_falls_back_to_default() {
-        let bad: Result<Config, _> = serde_json::from_str("{ not json");
-        assert!(bad.is_err());
-        // The same fallback logic load_config applies:
-        assert_eq!(
-            serde_json::from_str::<Config>("{ not json").unwrap_or_default(),
-            Config::default()
-        );
+    fn missing_config_follows_system_language() {
+        assert_eq!(load_from(&temp_config("missing"), Lang::Zh).lang, Lang::Zh);
     }
 
     #[test]
-    fn timer_presets_are_sorted_and_labeled() {
-        let mut mins = TIMER_PRESETS.to_vec();
-        let mut sorted = mins.clone();
-        sorted.sort_unstable();
-        mins.sort_unstable();
-        assert_eq!(mins, sorted);
-        for &m in TIMER_PRESETS {
-            for lang in [Lang::En, Lang::Zh] {
-                assert!(!timer_label(m, lang).is_empty());
-            }
-        }
+    fn corrupt_config_is_backed_up() {
+        let path = temp_config("corrupt");
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(&path, "{ not json").unwrap();
+        assert_eq!(load_from(&path, Lang::En), Config::default());
+        assert!(path.with_extension("json.bad").exists());
     }
 
     #[test]
-    fn countdown_text_localizes() {
+    fn labels_and_countdown() {
+        assert_eq!(timer_label(30, Lang::En), "30 Minutes");
+        assert_eq!(timer_label(120, Lang::Zh), "2 小时");
         assert_eq!(countdown_text(42, Lang::En), "42 min left");
         assert_eq!(countdown_text(42, Lang::Zh), "剩余 42 分钟");
     }
@@ -463,7 +449,7 @@ mod tests {
     fn custom_minutes_parse_bounds() {
         assert_eq!(parse_custom_minutes(" 45 "), Some(45));
         assert_eq!(parse_custom_minutes("1"), Some(1));
-        assert_eq!(parse_custom_minutes("1440"), Some(1440)); // 24h cap
+        assert_eq!(parse_custom_minutes("1440"), Some(1440));
         assert_eq!(parse_custom_minutes("1441"), None);
         assert_eq!(parse_custom_minutes("0"), None);
         assert_eq!(parse_custom_minutes("-5"), None);
@@ -472,53 +458,8 @@ mod tests {
     }
 
     #[test]
-    fn timer_target_prefers_current_then_last_armed() {
-        assert_eq!(timer_target(Mode::IdleOnly, Mode::Off), Mode::IdleOnly);
-        assert_eq!(
-            timer_target(Mode::IdleAndDisplay, Mode::IdleOnly),
-            Mode::IdleAndDisplay
-        );
-        assert_eq!(
-            timer_target(Mode::Off, Mode::IdleAndDisplay),
-            Mode::IdleAndDisplay
-        );
-        assert_eq!(timer_target(Mode::Off, Mode::Off), Mode::IdleOnly);
-    }
-
-    #[test]
-    fn cmdline_matches_real_process_shapes() {
-        // Real shapes seen on this machine:
-        assert!(cmdline_matches(
-            "/Applications/Claude.app/Contents/MacOS/Claude",
-            "claude"
-        ));
-        assert!(cmdline_matches(
-            "/Applications/Claude.app/Contents/Helpers/disclaimer -- /Users/x/claude --effort high",
-            "claude"
-        ));
-        assert!(cmdline_matches(
-            "/Applications/ChatGPT.app/Contents/Resources/codex -c app-server",
-            "codex"
-        ));
-        assert!(cmdline_matches("/opt/tools/claude 45", "claude"));
-        assert!(cmdline_matches("claude --verbose", "claude"));
-        // Case-insensitivity:
-        assert!(cmdline_matches("ZCode", "zcode"));
-        // Near-misses that must NOT match:
-        assert!(!cmdline_matches("zcode-cli --serve", "zcode"));
-        assert!(!cmdline_matches("zcode-host-local-1", "zcode"));
-        assert!(!cmdline_matches("codex-code-mode-host", "codex"));
-        assert!(!cmdline_matches("vim claude-notes.md", "claude"));
-        assert!(!cmdline_matches("--model claude-sonnet-5", "claude"));
-        assert!(!cmdline_matches("claude.app", "claude"));
-        assert!(!cmdline_matches("", "claude"));
-    }
-
-    #[test]
-    fn agents_table_is_wellformed_and_detect_sized() {
-        assert_eq!(AGENTS.len(), 5);
-        assert!(AGENTS.iter().all(|(n, l)| !n.is_empty() && !l.is_empty()));
-        let online = detect_agents();
-        assert_eq!(online.len(), AGENTS.len());
+    fn timestamp_is_readable() {
+        let t = local_timestamp();
+        assert_eq!(t.len(), 19, "{t}");
     }
 }

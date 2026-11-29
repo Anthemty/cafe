@@ -3,8 +3,8 @@
 English | [简体中文](README.zh-CN.md) | [繁體中文](README.zh-TW.md) | [日本語](README.ja.md) | [한국어](README.ko.md) | [Español](README.es.md) | [Français](README.fr.md) | [Deutsch](README.de.md) | [Italiano](README.it.md) | [Português (BR)](README.pt-BR.md) | [Русский](README.ru.md)
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
-[![Rust](https://img.shields.io/badge/rust-1.74%2B-orange.svg)](https://www.rust-lang.org)
-[![macOS](https://img.shields.io/badge/platform-macOS%2011%2B-blue.svg)](https://www.apple.com/macos)
+[![Rust](https://img.shields.io/badge/rust-1.85%2B-orange.svg)](https://www.rust-lang.org)
+[![macOS](https://img.shields.io/badge/platform-macOS%2012%2B-blue.svg)](https://www.apple.com/macos)
 [![Made with objc2](https://img.shields.io/badge/built%20with-objc2-9cf)](https://docs.rs/objc2)
 
 > Keeps your Mac from dozing off — that's why it's called **cafe**. ☕
@@ -17,7 +17,7 @@ Mac stays awake until you switch it off. The icon's color tells you the state
 at a glance — no more guessing whether `caffeinate` is still running.
 
 Built in pure Rust on top of the system `caffeinate`, with **no web view** and
-**no dependencies** beyond macOS itself — just a ~400 KB binary that lives in
+**no dependencies** beyond macOS itself — just a ~1 MB binary that lives in
 your menu bar.
 
 ---
@@ -27,9 +27,9 @@ your menu bar.
 - **Three modes** (mutually exclusive, in the menu):
   | Mode | `caffeinate` flags | Icon color | Effect |
   |------|--------------------|------------|--------|
-  | **Off** | — | gray | no sleep prevention |
-  | **Idle Only** | `-i` | warm yellow | prevents idle system sleep; display may dim |
-  | **Idle + Display** | `-di` | deep orange | prevents idle sleep **and** keeps the display on |
+  | **Off** | — | gray outline | no sleep prevention |
+  | **Idle Only** | `-i` | soft amber | prevents idle system sleep; display may dim |
+  | **Idle + Display** | `-di` | soft coral | prevents idle sleep **and** keeps the display on |
 - **Timed sessions** — keep awake for 30 min / 1 h / 2 h, or pick **Custom…**
   (1–1440 minutes). The timer applies to the **currently selected mode** (or the
   last one you armed). While it runs, the remaining time ticks live right next
@@ -38,31 +38,39 @@ your menu bar.
 - **Agent online lights** — the menu shows which coding agents are currently
   running, each with its own color dot: 🟠 Claude · 🟢 Codex · 🔵 WorkBuddy ·
   🟣 ZCode · 🟡 OpenCode. Online = lit; offline = the row is hidden entirely.
-  Detected by scanning the process table (basename match, case-insensitive) —
-  fresh on every menu open, background-refreshed every 60 s.
+  Processes are read directly from the kernel (executable path and arguments),
+  fresh on every menu open and every 60 s in the background.
 - **Global hotkey** — `Ctrl+Alt+C` cycles through the three modes from any app.
-- **Auto: watch agents** *(opt-in)* — arms Idle + Display while any of the five
-  watched agents (Claude, Codex, WorkBuddy, ZCode, OpenCode) is running, and
-  disarms shortly after they all exit.
+- **Auto: watch agents** *(opt-in)* — arms Idle + Display while a watched agent
+  is working, and disarms within about a minute after it exits. Command-line
+  sessions count. The Claude, Codex/ChatGPT and OpenCode desktop apps only light
+  their row, so leaving them open does not keep your Mac awake. WorkBuddy and
+  ZCode have no separate session to detect, so their open app counts.
 - **Launch at Login** — plain toggle in the menu (LaunchAgent-based).
+- **Low-battery guard and notifications** — on battery at 20 % or less, cafe
+  turns sleep prevention off. It notifies you about that, when a timed session
+  ends, and if `caffeinate` stops unexpectedly.
+- **Config file** — `~/Library/Application Support/cafe/config.json`, read at
+  launch: `low_battery_percent` (0 disables), `hotkey` (e.g. `ctrl+alt+KeyC`,
+  empty disables) and `watch_agents`. The first launch follows the system
+  language. Note that closing the lid still puts a Mac to sleep.
 - **中英双语** — “语言：中文 / Language: English” 菜单项一键切换中英文 UI
   (菜单、tooltip、倒计时)，选择持久化。Bilingual menu/tooltip/countdown with a
   one-click toggle; the choice persists across launches.
-- **Color-coded icon** — the coffee cup (SF Symbol `cup.and.saucer.fill`) is
-  tinted via a hierarchical symbol configuration, so the color is always visible
-  and reliable across macOS versions (including macOS 26 / Tahoe).
+- **State at a glance** — a hollow cup means off and follows the menu bar's
+  light or dark look; a filled amber or coral cup means armed.
 - **No leaked processes.** The `caffeinate` child is tracked and killed on every
   mode change and on quit/panic (`Drop` guarantee). Spawned children also get
   `-w <cafe pid>`, so even a `kill -9` of cafe cannot orphan sleep prevention.
-- **Honest UI.** Opening the menu re-checks the child; if someone killed
-  `caffeinate` externally, the icon reverts to Off instead of lying.
+- **Honest UI.** If someone kills `caffeinate` externally, the icon reverts to
+  Off within seconds instead of lying.
 - **Menu bar only.** Runs as an accessory — no Dock icon, no main window.
 - **Universal binary** — one `.app` for Apple Silicon and Intel Macs.
 
 ## Requirements
 
-- macOS 11.0 (Big Sur) or newer
-- Rust 1.74+ (only needed to build from source)
+- macOS 12.0 (Monterey) or newer
+- Rust 1.85+ (only needed to build from source)
 
 ## Install
 
@@ -75,9 +83,9 @@ cd cafe
 open dist/cafe.app
 ```
 
-The first time you run it, macOS may show "cafe cannot be opened because the
-developer cannot be verified" (it's unsigned). To bypass: right-click the app
-→ **Open** → **Open** in the dialog. This one-time approval sticks.
+The bundle you build is ad-hoc signed and runs directly. A copy downloaded from
+Releases is not notarized, so macOS blocks it the first time: open **System
+Settings → Privacy & Security** and click **Open Anyway**.
 
 ### Option B — run the raw binary
 
@@ -103,18 +111,25 @@ mode change ──► Supervisor::enter(mode) ──► kill old child ──►
                           (caffeinate flags from Mode::caffeinate_args)
 ```
 
-The supervisor is pure Rust with no AppKit dependency and is fully unit-tested
-using `sleep` as a stand-in for `caffeinate`. The GUI layer is thin: an
-`NSStatusItem` + `NSMenu` whose actions call back into the supervisor.
+The state machine, agent matching and supervisor are plain Rust with unit tests;
+the AppKit layer on top stays thin.
 
 ## Project layout
 
 ```
 src/
-  main.rs         NSApp setup, status item + menu, action callbacks (define_class!)
-  supervisor.rs   caffeinate child-process lifecycle (spawn / kill / reap)
-  state.rs        Mode enum, config persistence, agent process detection
-  icon.rs         SF Symbol cup + per-mode colors + agent online dots
+  main.rs         entry point, global hotkey
+  app.rs          state ↔ supervisor ↔ UI
+  controller.rs   AppKit callbacks
+  menu.rs         menu construction
+  dialog.rs       custom timer dialog
+  session.rs      pure state machine (mode, timer, auto, battery)
+  supervisor.rs   caffeinate child-process lifecycle
+  agents.rs       agent process detection
+  state.rs        modes, strings, config
+  login.rs        launch-at-login
+  system.rs       battery, notifications, system language
+  icon.rs         cup icons and agent dots
 make-app.sh       Build the .app bundle and generate the app icon
 resources/        Generated icon assets (AppIcon.icns)
 ```
@@ -137,7 +152,6 @@ color) and trivial to toggle off.
 ## Roadmap
 
 Possible future additions (not yet implemented):
-- [ ] Configurable hotkey & agent watch-list
 - [ ] Homebrew tap
 - [ ] Signed/notarized builds
 

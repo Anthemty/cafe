@@ -3,8 +3,8 @@
 [English](README.md) | [简体中文](README.zh-CN.md) | [繁體中文](README.zh-TW.md) | [日本語](README.ja.md) | [한국어](README.ko.md) | [Español](README.es.md) | Français | [Deutsch](README.de.md) | [Italiano](README.it.md) | [Português (BR)](README.pt-BR.md) | [Русский](README.ru.md)
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)
-[![Rust](https://img.shields.io/badge/rust-1.74%2B-orange.svg)](https://www.rust-lang.org)
-[![macOS](https://img.shields.io/badge/platform-macOS%2011%2B-blue.svg)](https://www.apple.com/macos)
+[![Rust](https://img.shields.io/badge/rust-1.85%2B-orange.svg)](https://www.rust-lang.org)
+[![macOS](https://img.shields.io/badge/platform-macOS%2012%2B-blue.svg)](https://www.apple.com/macos)
 [![Made with objc2](https://img.shields.io/badge/built%20with-objc2-9cf)](https://docs.rs/objc2)
 
 > Votre Mac ne somnole plus — c'est pour ça que ça s'appelle **cafe**. ☕
@@ -19,7 +19,7 @@ le désactiviez. La couleur de l'icône indique l'état d'un coup d'œil —
 fini les devinettes sur le fait de savoir si `caffeinate` tourne encore.
 
 Construit en Rust pur au-dessus du `caffeinate` du système, **sans vue web** et
-**sans dépendance** au-delà de macOS — juste un binaire d'environ 400 KB qui
+**sans dépendance** au-delà de macOS — juste un binaire d'environ 1 MB qui
 vit dans votre barre des menus.
 
 ---
@@ -29,47 +29,56 @@ vit dans votre barre des menus.
 - **Trois modes** (mutuellement exclusifs, dans le menu) :
   | Mode | Flags `caffeinate` | Couleur de l'icône | Effet |
   |------|--------------------|--------------------|-------|
-  | **Désactivé** | — | gris | pas de prévention de veille |
-  | **Inactivité seule** | `-i` | jaune chaud | empêche la veille sur inactivité ; l'écran peut s'assombrir |
-  | **Inactivité + écran** | `-di` | orange soutenu | empêche la veille **et** garde l'écran allumé |
+  | **Désactivé** | — | contour gris | pas de prévention de veille |
+  | **Inactivité seule** | `-i` | ambre doux | empêche la veille sur inactivité ; l'écran peut s'assombrir |
+  | **Inactivité + écran** | `-di` | corail doux | empêche la veille **et** garde l'écran allumé |
 - **Sessions temporisées** — rester éveillé 30 min / 1 h / 2 h, ou choisir
   **Personnaliser…** (1–1440 minutes). Le minuteur s'applique au **mode
   actuellement sélectionné** (ou au dernier armé). Pendant qu'il tourne, le
   temps restant défile en direct à côté de la tasse (`12:34` ou `1:23:45`) et
   dans l'en-tête du menu ; l'app se désarme toute seule à l'échéance.
-- **Voyants agents en ligne** — le menu montre quels agents de code tournent
-  actuellement, chacun avec son point de couleur : 🟠 Claude · 🟢 Codex ·
-  🔵 WorkBuddy · 🟣 ZCode · 🟡 OpenCode. En ligne = allumé ; hors ligne =
-  la ligne est masquée. Détection par balayage de la table des processus
-  (correspondance sur le basename, insensible à la casse) — actualisé à
-  chaque ouverture du menu, rafraîchi en arrière-plan toutes les 60 s.
+- **Voyants agents en ligne** — le menu montre quels agents de code tournent,
+  chacun avec son point de couleur : 🟠 Claude · 🟢 Codex · 🔵 WorkBuddy ·
+  🟣 ZCode · 🟡 OpenCode. En ligne = allumé ; hors ligne = la ligne est masquée.
+  Les processus sont lus directement dans le noyau (chemin de l'exécutable et
+  arguments), à chaque ouverture du menu et toutes les 60 s en arrière-plan.
 - **Raccourci global** — `Ctrl+Alt+C` parcourt les trois modes depuis
   n'importe quelle app.
-- **Auto : surveiller les agents** *(opt-in)* — active Inactivité + écran
-  tant que l'un des cinq agents surveillés (Claude, Codex, WorkBuddy, ZCode,
-  OpenCode) tourne, et le désactive peu après leur sortie.
+- **Auto : surveiller les agents** *(opt-in)* — active Inactivité + écran tant
+  qu'un agent surveillé travaille, et le désactive environ une minute après sa
+  sortie. Les sessions en ligne de commande comptent. Les applis de bureau Claude,
+  Codex/ChatGPT et OpenCode allument seulement leur ligne : les laisser ouvertes
+  n'empêche pas la veille. Pour WorkBuddy et ZCode, sans session distincte,
+  l'appli ouverte compte.
 - **Ouvrir à la connexion** — interrupteur dans le menu (basé sur LaunchAgent).
+- **Garde-fou batterie et notifications** — sur batterie à 20 % ou moins, cafe
+  coupe la prévention de veille. Il le signale, ainsi que la fin d'une session
+  temporisée et un arrêt inattendu de `caffeinate`.
+- **Fichier de configuration** — `~/Library/Application Support/cafe/config.json`,
+  lu au lancement : `low_battery_percent` (0 désactive), `hotkey` (p. ex.
+  `ctrl+alt+KeyC`, vide désactive) et `watch_agents`. Le premier lancement suit la
+  langue du système. Fermer le capot met toujours le Mac en veille.
 - **Bilingue chinois/anglais** — l'élément de menu « 语言:中文 / Language:
   English » bascule l'interface entre chinois et anglais en un clic (menu,
   tooltip, compte à rebours) ; le choix est persisté. L'UI de l'app prend
   actuellement en charge le chinois/anglais.
-- **Icône codée par couleur** — la tasse (SF Symbol `cup.and.saucer.fill`)
-  est teintée via une configuration symbolique hiérarchique, visible et fiable
-  sur toutes les versions de macOS (macOS 26 / Tahoe incluse).
+- **L'état d'un coup d'œil** — une tasse vide signifie désactivé et suit le
+  thème clair ou sombre de la barre ; une tasse pleine ambre ou corail signifie
+  actif.
 - **Aucun processus orphelin.** Le fils `caffeinate` est suivi et tué à chaque
   changement de mode et à la sortie/panique (garantie `Drop`). Les fils
   reçoivent aussi `-w <cafe pid>` : même un `kill -9` de cafe ne laisse aucune
   prévention de veille orpheline.
-- **UI honnête.** Ouvrir le menu re-vérifie le fils ; si quelqu'un a tué
-  `caffeinate` de l'extérieur, l'icône revient à Désactivé au lieu de mentir.
+- **UI honnête.** Si quelqu'un tue `caffeinate` de l'extérieur, l'icône revient
+  à Désactivé en quelques secondes au lieu de mentir.
 - **Barre des menus uniquement.** Tourne en accessory — pas d'icône Dock, pas
   de fenêtre principale.
 - **Binaire universel** — un `.app` pour Apple Silicon et Intel Mac.
 
 ## Prérequis
 
-- macOS 11.0 (Big Sur) ou plus récent
-- Rust 1.74+ (uniquement pour compiler depuis les sources)
+- macOS 12.0 (Monterey) ou plus récent
+- Rust 1.85+ (uniquement pour compiler depuis les sources)
 
 ## Installation
 
@@ -82,10 +91,10 @@ cd cafe
 open dist/cafe.app
 ```
 
-Au premier lancement, macOS peut afficher « cafe ne peut pas être ouvert car
-son développeur ne peut pas être vérifié » (non signé). Pour contourner :
-clic droit sur l'app → **Ouvrir** → **Ouvrir** dans le dialogue. Cette
-approbation n'est demandée qu'une fois.
+L'appli que vous compilez est signée ad hoc et s'ouvre directement. Celle
+téléchargée depuis les Releases n'est pas notarisée, macOS la bloque donc la
+première fois : ouvrez **Réglages Système → Confidentialité et sécurité** puis
+cliquez sur **Ouvrir quand même**.
 
 ### Option B — exécuter le binaire brut
 
@@ -112,18 +121,25 @@ changement de mode ──► Supervisor::enter(mode) ──► tue l'ancien fils
               (flags caffeinate issus de Mode::caffeinate_args)
 ```
 
-Le supervisor est du Rust pur sans dépendance AppKit, entièrement testé par
-unités avec `sleep` en remplacement de `caffeinate`. La couche graphique est
-fine : un `NSStatusItem` + `NSMenu` dont les actions rappellent le supervisor.
+La machine à états, la détection des agents et le supervisor sont du Rust pur
+avec tests unitaires ; la couche AppKit reste fine.
 
 ## Structure du projet
 
 ```
 src/
-  main.rs         Mise en place NSApp, item de statut + menu, callbacks d'action
-  supervisor.rs   Cycle de vie du processus fils caffeinate (spawn / kill / reap)
-  state.rs        Enum Mode, persistance de la config, détection des agents
-  icon.rs         Tasse SF Symbol + couleurs par mode + points agents
+  main.rs         point d'entrée, raccourci global
+  app.rs          état ↔ supervisor ↔ UI
+  controller.rs   callbacks AppKit
+  menu.rs         construction du menu
+  dialog.rs       dialogue de minuterie
+  session.rs      machine à états pure
+  supervisor.rs   cycle de vie de caffeinate
+  agents.rs       détection des agents
+  state.rs        modes, textes, configuration
+  login.rs        ouverture à la connexion
+  system.rs       batterie, notifications, langue
+  icon.rs         icônes tasse et points
 make-app.sh       Compile le .app et génère l'icône de l'app
 resources/        Ressources d'icône générées (AppIcon.icns)
 ```
@@ -146,7 +162,6 @@ reviendrez vers un portable brûlant à batterie morte. cafe rend l'état
 ## Feuille de route
 
 Ajouts futurs possibles (pas encore implémentés) :
-- [ ] Raccourci et liste d'agents surveillés configurables
 - [ ] Homebrew tap
 - [ ] Builds signés/notariés
 
